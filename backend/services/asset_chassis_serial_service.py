@@ -187,7 +187,7 @@ def sync_asset_chassis_members(
 
     # Keep the lock order aligned with other asset/device identity writers.
     device_row = conn.execute(
-        """SELECT id, asset_id, ip_address, vendor, snmp_collection_enabled
+        """SELECT id, asset_id, ip_address, vendor, snmp_collection_enabled, sn
              FROM devices WHERE id = ? FOR UPDATE""",
         (normalized_device_id,),
     ).fetchone()
@@ -204,6 +204,7 @@ def sync_asset_chassis_members(
     current_device_ip = str(_row_value(device_row, "ip_address", 2, "") or "").strip()
     device_vendor = normalize_asset_vendor(_row_value(device_row, "vendor", 3, ""))
     collection_enabled = bool(_row_value(device_row, "snmp_collection_enabled", 4, False))
+    current_device_sn = str(_row_value(device_row, "sn", 5, "") or "")
     observed_vendors = [vendor for vendor in (asset_vendor, device_vendor) if vendor]
     if (
         current_device_asset != normalized_asset_id
@@ -381,21 +382,45 @@ def sync_asset_chassis_members(
         not current_serial.strip() or current_source in _AUTO_SERIAL_NUMBER_SOURCES
     ):
         serial_to_sync = members[0]["serial_number"]
+        prior_serial = current_serial
+        prior_source = current_source
         conn.execute(
             """UPDATE physical_assets
                   SET serial_number = ?, serial_number_source = ?
                 WHERE id = ?""",
             (serial_to_sync, _AUTO_SERIAL_NUMBER_SOURCE, normalized_asset_id),
         )
+        device_sn_matches_prior_auto = (
+            prior_source in _AUTO_SERIAL_NUMBER_SOURCES
+            and bool(prior_serial.strip())
+            and current_device_sn.strip().casefold() == prior_serial.strip().casefold()
+        )
+        if not current_device_sn.strip() or device_sn_matches_prior_auto:
+            conn.execute(
+                "UPDATE devices SET sn = ? WHERE id = ?",
+                (serial_to_sync, normalized_device_id),
+            )
+            current_device_sn = serial_to_sync
         current_serial = serial_to_sync
         current_source = _AUTO_SERIAL_NUMBER_SOURCE
     elif complete_serial_read and len(distinct_member_serials) != 1 and current_source in _AUTO_SERIAL_NUMBER_SOURCES:
+        prior_serial = current_serial
         conn.execute(
             """UPDATE physical_assets
                   SET serial_number = '', serial_number_source = ''
                 WHERE id = ?""",
             (normalized_asset_id,),
         )
+        if (
+            current_device_sn.strip()
+            and prior_serial.strip()
+            and current_device_sn.strip().casefold() == prior_serial.strip().casefold()
+        ):
+            conn.execute(
+                "UPDATE devices SET sn = '' WHERE id = ?",
+                (normalized_device_id,),
+            )
+            current_device_sn = ""
         current_serial = ""
         current_source = ""
 

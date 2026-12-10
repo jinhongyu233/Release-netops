@@ -4214,6 +4214,8 @@ def batch_snmp_sync_assets(
         model_value = synced_model or detected_model
         model_source = str(identity_result.get('model_source') or '')
         model_refreshed = bool(model_value and model_source in {'entity_mib', 'sysDescr'})
+        model_preserved_by_operator = bool(model_value and model_source == 'operator')
+        model_satisfied = model_refreshed or model_preserved_by_operator
         hostname_synced = str(hostname_sync.get('status') or '') == 'synced'
 
         rack_sync = (
@@ -4223,7 +4225,7 @@ def batch_snmp_sync_assets(
         )
         if identity_status == 'collection_disabled':
             sync_status = 'skipped'
-        elif identity_status == 'identified' and hostname_synced and model_refreshed:
+        elif identity_status == 'identified' and hostname_synced and model_satisfied:
             sync_status = 'synced'
         elif hostname_synced or model_refreshed or identity_status == 'identified':
             sync_status = 'partial'
@@ -4231,8 +4233,12 @@ def batch_snmp_sync_assets(
             sync_status = 'failed'
 
         if sync_status == 'synced':
-            message = '主机名和型号已同步'
-        elif sync_status == 'partial' and hostname_synced and not model_refreshed:
+            message = (
+                '主机名已同步，已保留手工填写型号'
+                if model_preserved_by_operator
+                else '主机名和型号已同步'
+            )
+        elif sync_status == 'partial' and hostname_synced and not model_satisfied:
             message = (
                 '主机名已同步，本次未获取到新型号，当前型号已保留'
                 if model_value
@@ -4240,7 +4246,13 @@ def batch_snmp_sync_assets(
             )
         elif sync_status == 'partial' and model_value and not hostname_synced:
             host_error = str(hostname_sync.get('error') or '').strip()
-            model_message = '型号已同步' if model_refreshed else '本次未获取到新型号，当前型号已保留'
+            model_message = (
+                '型号已同步'
+                if model_refreshed
+                else '手工型号已保留'
+                if model_preserved_by_operator
+                else '本次未获取到新型号，当前型号已保留'
+            )
             message = model_message + '，主机名未同步' + (f'：{host_error}' if host_error else '')
         else:
             message = str(identity_result.get('message') or 'SNMP 同步失败，请检查凭据和设备连通性后重试')

@@ -531,3 +531,83 @@ def test_nul_and_invalid_member_text_never_reach_postgresql(isolated_db):
         conn.commit()
     finally:
         conn.close()
+
+
+def test_chassis_serial_sync_updates_and_protects_linked_device_sn(isolated_db):
+    conn = get_db_connection()
+    try:
+        # 1. Empty devices.sn gets backfilled along with physical_assets.serial_number
+        _add_asset_device(conn, "m302-devsn-auto", "m302-devsn-auto-dev", "192.0.2.41")
+        first = sync_asset_chassis_members(
+            conn,
+            "m302-devsn-auto",
+            _snapshot("2026-10-30T07:00:00Z", [_member(1, "AUTO-SN-001")]),
+            device_id="m302-devsn-auto-dev",
+            management_ip="192.0.2.41",
+        )
+        assert first["status"] == "synced"
+        assert conn.execute(
+            "SELECT sn FROM devices WHERE id = ?", ("m302-devsn-auto-dev",)
+        ).fetchone()[0] == "AUTO-SN-001"
+
+        # 2. Same-origin auto SN updates cleanly when chassis SN changes
+        replaced = sync_asset_chassis_members(
+            conn,
+            "m302-devsn-auto",
+            _snapshot("2026-10-30T07:01:00Z", [_member(1, "AUTO-SN-002")]),
+            device_id="m302-devsn-auto-dev",
+            management_ip="192.0.2.41",
+        )
+        assert replaced["status"] == "synced"
+        assert conn.execute(
+            "SELECT sn FROM devices WHERE id = ?", ("m302-devsn-auto-dev",)
+        ).fetchone()[0] == "AUTO-SN-002"
+
+        # 3. Same-origin auto SN clears when single chassis becomes multi-member stack
+        stacked = sync_asset_chassis_members(
+            conn,
+            "m302-devsn-auto",
+            _snapshot("2026-10-30T07:02:00Z", [_member(1, "STACK-A"), _member(2, "STACK-B")]),
+            device_id="m302-devsn-auto-dev",
+            management_ip="192.0.2.41",
+        )
+        assert stacked["status"] == "synced"
+        assert conn.execute(
+            "SELECT sn FROM devices WHERE id = ?", ("m302-devsn-auto-dev",)
+        ).fetchone()[0] == ""
+
+        # 4. Existing independent devices.sn is never overwritten or cleared
+        _add_asset_device(conn, "m302-devsn-manual", "m302-devsn-manual-dev", "192.0.2.42")
+        conn.execute(
+            "UPDATE devices SET sn = 'MANUAL-DEVICE-SN' WHERE id = ?",
+            ("m302-devsn-manual-dev",),
+        )
+        protected_set = sync_asset_chassis_members(
+            conn,
+            "m302-devsn-manual",
+            _snapshot("2026-10-30T07:03:00Z", [_member(1, "OBSERVED-CHASSIS-SN")]),
+            device_id="m302-devsn-manual-dev",
+            management_ip="192.0.2.42",
+        )
+        assert protected_set["status"] == "synced"
+        assert conn.execute(
+            "SELECT serial_number FROM physical_assets WHERE id = ?", ("m302-devsn-manual",)
+        ).fetchone()[0] == "OBSERVED-CHASSIS-SN"
+        assert conn.execute(
+            "SELECT sn FROM devices WHERE id = ?", ("m302-devsn-manual-dev",)
+        ).fetchone()[0] == "MANUAL-DEVICE-SN"
+
+        protected_clear = sync_asset_chassis_members(
+            conn,
+            "m302-devsn-manual",
+            _snapshot("2026-10-30T07:04:00Z", [_member(1, "STACK-1"), _member(2, "STACK-2")]),
+            device_id="m302-devsn-manual-dev",
+            management_ip="192.0.2.42",
+        )
+        assert protected_clear["status"] == "synced"
+        assert conn.execute(
+            "SELECT sn FROM devices WHERE id = ?", ("m302-devsn-manual-dev",)
+        ).fetchone()[0] == "MANUAL-DEVICE-SN"
+        conn.commit()
+    finally:
+        conn.close()
