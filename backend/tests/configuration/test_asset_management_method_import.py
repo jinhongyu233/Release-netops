@@ -1023,6 +1023,65 @@ def test_batch_manual_snmp_sync_marks_retained_model_partial_when_no_new_model_i
     assert "当前型号已保留" in item["message"]
 
 
+def test_batch_manual_snmp_sync_marks_operator_model_synced_when_other_fields_succeed(
+    isolated_db,
+    make_user,
+    monkeypatch,
+):
+    from services import snmp_import_identification_service
+
+    actor = make_user("manual-snmp-sync-operator-model", role="Administrator", tenant_id="tenant-default")
+    asset = _create_asset_deferred_enrichment(
+        assets.AssetCreate(
+            asset_type="network_device",
+            asset_tag="MANUAL-SNMP-OPERATOR-MODEL",
+            hostname="operator-model-placeholder",
+            management_ip="192.0.2.246",
+            vendor="H3C",
+            platform="h3c_comware",
+            model="CR16005E-F",
+            snmp_community="manual-operator-model-community",
+        ),
+        actor,
+    )
+
+    async def fake_identify(item, _sem, _model_sem=None):
+        return {
+            "device_id": item["device_id"],
+            "hostname": "DX-XCY-PE01",
+            "ip": item["ip"],
+            "status": "identified",
+            "hostname_sync": {"status": "synced", "hostname": "DX-XCY-PE01", "error": ""},
+            "detected_model": "CR16005E-F",
+            "synced_model": "CR16005E-F",
+            "model_source": "operator",
+            "serial_sync": {
+                "status": "synced",
+                "members_count": 1,
+                "synced_serial_number": "210235A4MQX2570C700B",
+                "serial_number_source": "snmp_entity_discovery",
+            },
+        }
+
+    monkeypatch.setattr(snmp_import_identification_service, "identify_imported_device", fake_identify)
+    monkeypatch.setattr(assets, "_sync_enriched_asset_rack_device", lambda *_: {"status": "skipped"})
+
+    result = assets.batch_snmp_sync_assets(
+        assets.BatchAssetSnmpSyncRequest(asset_ids=[asset["id"]]),
+        _user=actor,
+    )
+
+    assert result["synced"] == 1
+    assert result["partial"] == 0
+    item = result["results"][0]
+    assert item["status"] == "synced"
+    assert item["hostname"] == "DX-XCY-PE01"
+    assert item["synced_model"] == "CR16005E-F"
+    assert item["model_source"] == "operator"
+    assert "手工填写型号" in item["message"]
+    assert "已采集 1 个机箱 SN" in item["message"]
+
+
 def test_batch_manual_snmp_sync_skips_disabled_or_non_network_assets(isolated_db, make_user, monkeypatch):
     from unittest.mock import Mock
     from services import snmp_entity_model_service, snmp_service

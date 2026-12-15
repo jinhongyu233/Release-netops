@@ -938,15 +938,37 @@ def _resolve_connection_target(payload: dict) -> dict:
         or stored.get('hostname')
     )
     resolved['ip_address'] = resolved['ip_address'] or stored.get('ip_address')
-    resolved['username'] = resolved['username'] or creds['username'] or ''
     resolved['method'] = payload.get('method') or stored.get('connection_method') or 'ssh'
     resolved['platform'] = payload.get('platform') or stored.get('platform') or 'cisco_ios'
     resolved['ssh_algorithm_profile'] = (
         payload.get('ssh_algorithm_profile')
         or stored.get('ssh_algorithm_profile')
     )
+    requested_username = str(payload.get('username') or '').strip()
     payload_plain_password = _resolve_payload_password(payload_password)
-    resolved['password'] = payload_plain_password or creds['password']
+    if payload_plain_password:
+        resolved['username'] = requested_username or str(creds.get('username') or '').strip()
+        resolved['password'] = payload_plain_password
+    else:
+        admin_username = str(creds.get('admin_username') or '').strip()
+        admin_password = creds.get('admin_password') or ''
+        normal_username = str(creds.get('normal_username') or '').strip()
+        normal_password = creds.get('normal_password') or ''
+        default_username = str(creds.get('username') or '').strip()
+        default_password = creds.get('password') or ''
+
+        if requested_username and requested_username == admin_username and admin_password:
+            resolved['username'] = admin_username
+            resolved['password'] = admin_password
+        elif requested_username and requested_username == normal_username and normal_password:
+            resolved['username'] = normal_username
+            resolved['password'] = normal_password
+        elif requested_username and requested_username == default_username and default_password:
+            resolved['username'] = default_username
+            resolved['password'] = default_password
+        else:
+            resolved['username'] = default_username or requested_username
+            resolved['password'] = default_password
     resolved['enable_password'] = creds['enable_password']
     resolved['priv_username'] = creds.get('priv_username', '') or stored.get('priv_username') or ''
     resolved['port'] = resolved.get('port') or stored.get('management_port') or stored.get('port')
